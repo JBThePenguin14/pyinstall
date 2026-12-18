@@ -1,0 +1,167 @@
+#!/bin/bash
+
+FORCE=false
+VERSION=
+FULL=false
+LITE=false
+NAME=$(whoami)
+
+while getopts "fvFlh" opt; do
+    case ${opt} in
+        f)
+            FORCE=true
+            ;;
+        F)
+            FULL=true
+            ;;
+        l)
+            LITE=true
+            ;;
+        v)
+            VERSION=$(curl -s https://endoflife.date/api/python.json | grep -oP '"latest":\s*"\K3\.[0-9]+\.[0-9]+' | head -1)
+            echo "$(python3 -V) -> $VERSION"
+            exit 0
+            ;;
+        h)
+            echo 'Usage: pyinstall [-f] [-F] [-l] [-h]'
+            echo '  -f          Force installation'
+            echo '  -F          Install full version'
+            echo '  -l          Install lite version'
+            echo '  -V          Show version to be installed and exit'            
+            echo '  -h          Show this help message and exit'
+	        exit 0
+            ;;
+    esac
+done
+
+
+restore_terminal() {
+    # Restores terminal to normal view mode when script ends
+    local lines
+    lines=$(tput lines 2>/dev/null || echo 24)
+    
+    # Restore scrolling region, switch from alternate screen, show cursor
+    printf "\e[1;%sr\e[?1049l\e[?25h" "$lines"
+    
+    # Cleanup temporary files
+    for f in "${TEMP_FILES[@]}"; do
+        if [ -e "$f" ]; then
+            rm -rf "$f"
+        fi
+    done
+}
+
+# Register terminal restoration to prevent lockups on interruptions
+trap restore_terminal EXIT INT TERM
+
+setup_terminal() {
+    # Locks the bottom row and sets up an isolated text logging viewport
+    local lines viewport_max
+    lines=$(tput lines 2>/dev/null || echo 24)
+    viewport_max=$((lines - 1))
+    
+    # Use alternate screen, hide cursor
+    printf "\e[?1049h\e[?25l"
+    # Set scroll region (leaving the bottom row out)
+    printf "\e[1;%sr" "$viewport_max"
+    # Clear screen and move cursor to home position
+    printf "\e[2J\e[H"
+}
+
+draw_status_bar() {
+    # Draws your live command strings text directly on the inverted bottom row
+    local raw_text clean_text lines cols max_width padded_text
+    raw_text="$1"
+    
+    lines=$(tput lines 2>/dev/null || echo 24)
+    cols=$(tput cols 2>/dev/null || echo 80)
+    max_width=$((cols - 2))
+    
+    # Strip carriage returns and newlines, trim whitespace
+    clean_text=$(echo "$raw_text" | tr -d '\r\n' | xargs)
+    
+    # Left-justify and pad text to max_width
+    padded_text=$(printf " %-${max_width}s" "$clean_text")
+    # Truncate if it exceeds max_width
+    padded_text="${padded_text:0:max_width}"
+    
+    # Save cursor, move to bottom row, clear line, invert colors, print, restore cursor
+    printf "\e[s\e[%s;1H\e[K\e[7m%s\e[0m\e[u" "$lines" "$padded_text"
+}
+
+setup_terminal
+draw_status_bar "Finding latest version... "
+VERSION=$(curl -s https://endoflife.date/api/python.json | grep -oP '"latest":\s*"\K3\.[0-9]+\.[0-9]+' | head -1)
+
+if [ -z "$VERSION" ]; then
+    draw_status_bar "Error: Could not determine latest version. Exiting..."
+	sleep 3
+    restore_terminal
+	exit 2
+else
+    cd /home/$NAME/Downloads
+
+    if [ $FORCE == "true" ] || dpkg --compare-versions $(python3 -V | cut -d' ' -f2) lt $VERSION; then
+    	draw_status_bar "Installing all development dependencies... "
+    	sudo apt update
+        if [ $FULL == "true" ]; then
+    	    sudo apt install -y build-essential gdb lcov pkg-config libbz2-dev libnl-3-dev systemtap-sdt-dev libnl-genl-3-dev libnss3-dev libnspr4-dev libffi-dev libgdbm-dev libgdbm-compat-dev liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libssl-dev tk-dev uuid-dev zlib1g-dev libzstd-dev clang-19 llvm-19 lld-19 libcap-dev libbluetooth-dev libpanel-dev libdw-dev libnsl-dev libtirpc-dev libcrypt-dev libdb-dev libmpdec-dev libexpat1-dev valgrind libsdl2-dev libsdl2-image-dev libsdl2-mixer-dev libsdl2-ttf-dev libfreetype6-dev libportmidi-dev libjpeg-dev python3-dev
+        elif [ $LITE == "true" ]; then
+            sudo apt install -y build-essential  
+        else
+            sudo apt install -y build-essential pkg-config libbz2-dev libffi-dev libgdbm-dev libgdbm-compat-dev liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libssl-dev tk-dev uuid-dev zlib1g-dev libzstd-dev clang-19 llvm-19 lld-19      
+        fi
+        setup_terminal
+
+		draw_status_bar "Downloading python $VERSION... "
+		wget "https://www.python.org/ftp/python/$VERSION/Python-$VERSION.tar.xz"
+        setup_terminal
+
+		draw_status_bar "Extracting files from tarball... "
+		tar -xvf "Python-$VERSION.tar.xz" -C ../
+        setup_terminal
+		
+		cd ../Python-$VERSION
+		
+		draw_status_bar "Running configure script... "
+        if [ $FULL == "true" ]; then
+            export PATH="/usr/lib/llvm-19/bin:$PATH"
+            ./configure CC=clang CXX=clang++ AR=llvm-ar RANLIB=llvm-ranlib CFLAGS="-I/usr/include" --prefix=/usr/local --with-ensurepip=install --with-lto --with-dtrace --enable-shared --enable-optimizations --enable-loadable-sqlite-extensions --enable-ipv6 --with-system-expat --with-system-libmpdec --with-decimal-contextvar --with-doc-strings --with-mimalloc --with-c-locale-coercion --with-tail-call-interp
+		elif [ $LITE == "true" ]; then
+            ./configure --prefix=/usr/local
+        else
+            ./configure --prefix=/usr/local --enable-optimizations
+        fi
+        setup_terminal
+        
+        draw_status_bar "Building python... "
+		make -j$(nproc)
+		setup_terminal
+
+		draw_status_bar "Installing python to system... "
+		sudo rm -f /usr/local/python3.old
+		sudo cp /usr/local/bin/python3 /usr/local/bin/python3.old
+		sudo make install -j$(nproc)
+		setup_terminal
+
+		draw_status_bar "Updating system library list... "
+		sudo ldconfig
+		setup_terminal
+
+        draw_status_bar "Cleaning up... "
+        cd /
+        sudo rm -rf /home/$NAME/Python-$VERSION
+        rm -f /home/$NAME/Downloads/Python-$VERSION.tar.xz
+        setup_terminal
+
+		draw_status_bar "Finished installing. Exiting..."
+		sleep 3
+        restore_terminal
+		exit 0
+    else
+        draw_status_bar "Latest python version already downloaded. Exiting..."
+	    sleep 3
+        restore_terminal
+	    exit 1
+    fi
+fi
