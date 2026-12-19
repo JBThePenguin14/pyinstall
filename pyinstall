@@ -23,11 +23,11 @@ while getopts "fvFlh" opt; do
             exit 0
             ;;
         h)
-            echo 'Usage: pyinstall [-f] [-F] [-l] [-h]'
+            echo 'Usage: pyinstall [-f] [-F] [-l] [-v] [-h]'
             echo '  -f          Force installation'
             echo '  -F          Install full version'
             echo '  -l          Install lite version'
-            echo '  -V          Show version to be installed and exit'            
+            echo '  -v          Show version to be installed and exit'            
             echo '  -h          Show this help message and exit'
 	        exit 0
             ;;
